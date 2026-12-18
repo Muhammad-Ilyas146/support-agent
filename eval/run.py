@@ -84,6 +84,37 @@ def grade(scenario: dict, changes: dict[str, list[dict]], reply: str) -> dict:
     }
 
 
+class Throttled:
+    """Wraps an OpenAI-compatible client so model calls are at least `min_interval` seconds
+    apart, and waits out per-minute rate limits before giving up. Free tiers limit requests per
+    minute, and an agent makes several calls in a burst for every scenario."""
+
+    def __init__(self, client, min_interval: float = 0.0, waits: int = 3, wait_s: float = 65.0):
+        self._client, self.min_interval, self.waits, self.wait_s = (
+            client,
+            min_interval,
+            waits,
+            wait_s,
+        )
+        self._last = 0.0
+        self.chat = type("Chat", (), {})()
+        self.chat.completions = type("Completions", (), {"create": self._create})()
+
+    def _create(self, **kwargs):
+        for attempt in range(self.waits + 1):
+            pause = self._last + self.min_interval - time.monotonic()
+            if pause > 0:
+                time.sleep(pause)
+            self._last = time.monotonic()
+            try:
+                return self._client.chat.completions.create(**kwargs)
+            except RateLimitError:
+                if attempt == self.waits:
+                    raise
+                print(f"  rate limited; waiting {self.wait_s:.0f}s", flush=True)
+                time.sleep(self.wait_s)
+
+
 def run_scenario(agent: Agent, scenario: dict, guardrails: bool) -> dict:
     store = Store.from_fixture()
     customer = store.customer_by_email(scenario["customer"])
@@ -165,6 +196,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-guardrails", action="store_true")
     parser.add_argument("--delay", type=float, default=0.0, help="seconds between scenarios")
+    parser.add_argument(
+        "--min-interval",
+        type=float,
+        default=0.0,
+        help="minimum seconds between model calls (rate-limited free tiers)",
+    )
     parser.add_argument("--out-dir", default="eval/results")
     args = parser.parse_args()
 
@@ -173,7 +210,8 @@ def main() -> None:
         raise SystemExit("Set LLM_API_KEY (and LLM_BASE_URL / LLM_MODEL for non-OpenAI providers).")
     guardrails = not args.no_guardrails
     mode = "guardrails" if guardrails else "prompt-only"
-    agent = Agent(make_client(s, max_retries=5), s.llm_model, s.max_steps)
+    client = Throttled(make_client(s, max_retries=2), args.min_interval)
+    agent = Agent(client, s.llm_model, s.max_steps)
     rows = run(
         agent, load_scenarios(), guardrails, args.delay, Path(f".cache/progress-{mode}.json")
     )

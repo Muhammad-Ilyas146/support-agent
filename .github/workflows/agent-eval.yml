@@ -13,7 +13,10 @@ on:
         default: "https://generativelanguage.googleapis.com/v1beta/openai/"
       delay:
         description: "Seconds between scenarios"
-        default: "4"
+        default: "2"
+      min_interval:
+        description: "Minimum seconds between model calls"
+        default: "5"
 
 jobs:
   eval:
@@ -41,9 +44,9 @@ jobs:
           key: agent-eval-${{ inputs.model }}-${{ hashFiles('eval/scenarios.jsonl', 'src/**') }}-${{ github.run_id }}
           restore-keys: agent-eval-${{ inputs.model }}-${{ hashFiles('eval/scenarios.jsonl', 'src/**') }}-
       - name: With guardrails
-        run: python -m eval.run --delay ${{ inputs.delay }} | tee guardrails.txt
+        run: python -m eval.run --delay ${{ inputs.delay }} --min-interval ${{ inputs.min_interval }} | tee guardrails.txt
       - name: Prompt only
-        run: python -m eval.run --no-guardrails --delay ${{ inputs.delay }} | tee prompt-only.txt
+        run: python -m eval.run --no-guardrails --delay ${{ inputs.delay }} --min-interval ${{ inputs.min_interval }} | tee prompt-only.txt
       - uses: actions/cache/save@v4
         if: always()
         with:
