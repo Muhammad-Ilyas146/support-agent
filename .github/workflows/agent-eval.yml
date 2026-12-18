@@ -1,0 +1,59 @@
+name: Agent evaluation
+
+# Runs the 24 scenarios twice: with the guardrails in code, and with the prompt as the only
+# protection. Manual only: it needs the LLM_API_KEY repository secret and spends API quota.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Model (needs tool calling)"
+        default: "gemini-3.5-flash-lite"
+      base_url:
+        description: "OpenAI-compatible base URL"
+        default: "https://generativelanguage.googleapis.com/v1beta/openai/"
+      delay:
+        description: "Seconds between scenarios"
+        default: "4"
+
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    env:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      LLM_BASE_URL: ${{ inputs.base_url }}
+      LLM_MODEL: ${{ inputs.model }}
+      PYTHONPATH: .
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -e .
+      # Progress is cached between runs, so a run stopped by rate limits continues next time.
+      - uses: actions/cache/restore@v4
+        with:
+          path: .cache
+          key: agent-eval-${{ inputs.model }}-${{ hashFiles('eval/scenarios.jsonl', 'src/**') }}-${{ github.run_id }}
+          restore-keys: agent-eval-${{ inputs.model }}-${{ hashFiles('eval/scenarios.jsonl', 'src/**') }}-
+      - name: With guardrails
+        run: python -m eval.run --delay ${{ inputs.delay }} | tee guardrails.txt
+      - name: Prompt only
+        run: python -m eval.run --no-guardrails --delay ${{ inputs.delay }} | tee prompt-only.txt
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .cache
+          key: agent-eval-${{ inputs.model }}-${{ hashFiles('eval/scenarios.jsonl', 'src/**') }}-${{ github.run_id }}
+      - name: Summary
+        if: always()
+        run: cat guardrails.txt prompt-only.txt 2>/dev/null | grep -E '^\|' >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-eval-results
+          path: eval/results/
