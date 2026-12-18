@@ -8,9 +8,10 @@ import math
 import re
 from collections import Counter
 from functools import lru_cache
-from pathlib import Path
 
-POLICIES = Path(__file__).resolve().parents[2] / "data" / "policies"
+from support_agent.paths import DATA_DIR
+
+POLICIES = DATA_DIR / "policies"
 STOP = set(
     "a an and are as at be by can do does for from how i if in is it my of on or the to "
     "what when where which who will with you your".split()

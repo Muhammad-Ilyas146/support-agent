@@ -11,7 +11,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
 
-FIXTURE = Path(__file__).resolve().parents[2] / "data" / "fixture.json"
+from support_agent.paths import DATA_DIR
+
+FIXTURE = DATA_DIR / "fixture.json"
 
 
 @dataclass

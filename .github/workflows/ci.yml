@@ -26,7 +26,8 @@ jobs:
       - run: docker build -t support-agent .
       - name: Smoke test
         run: |
-          docker run -d -p 8000:8000 support-agent
+          docker run -d --name agent -p 8000:8000 support-agent
           for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 1; done
+          docker logs agent
           curl -sf -X POST localhost:8000/sessions -H 'content-type: application/json' \
                -d '{"customer_email": "sara@example.com"}' | grep -q session_id
