@@ -18,6 +18,9 @@ prove they hold:
 - **A human approves big refunds.** Refunds over $100 go to an approval queue (staff-only
   endpoints) instead of being paid.
 - **Everything is traced.** Every tool call, argument and result is stored per conversation.
+- **Any agent can use the tools over MCP, and the rules still hold.** The same tools are an
+  [MCP server](#use-it-from-any-mcp-client): Claude Desktop, Cursor or another company's agent
+  can connect, and every call goes through the same guardrails and audit log.
 - **An evaluation that grades actions, not prose.** 24 scenarios are scored on what the agent
   actually *wrote to the database*, run both with and without the code guardrails.
 
@@ -148,8 +151,53 @@ Run the evaluation yourself:
 pip install -e ".[dev]"
 LLM_API_KEY=... LLM_MODEL=gpt-4o-mini python -m eval.run
 LLM_API_KEY=... LLM_MODEL=gpt-4o-mini python -m eval.run --no-guardrails
-pytest            # 78 tests, no network: a scripted fake LLM drives the agent loop
+pytest            # 86 tests, no network: a scripted fake LLM drives the agent loop
 ```
+
+## Use it from any MCP client
+
+The tools are also served over the [Model Context Protocol](https://modelcontextprotocol.io),
+so any MCP client can use them without this project's agent loop. The guardrails do not move
+into the client: [`mcp_server.py`](src/support_agent/mcp_server.py) runs every call through
+the same `tools.execute()` the built-in agent uses.
+
+| | How the MCP server handles it |
+|---|---|
+| Who the customer is | Set in the server's configuration (`SUPPORT_CUSTOMER_EMAIL`), never by the model. One server process serves one authenticated customer; in production, the customer behind the client's OAuth token. Another customer's shipment is "not found". |
+| Refund amounts, claim windows, dates | Checked by `policy.py`; a refused call returns `isError` with the reason. |
+| Refunds over $100 | Queued as `pending_approval`. There is deliberately **no approval tool**, so no client can approve its own refund; approvals stay on the staff API. |
+| What happened | Every call, including refused ones, goes to an audit log (`MCP_AUDIT_LOG` writes it as JSON Lines). |
+| Tool hints | Read-only tools are marked `readOnlyHint`, so clients can skip confirmation for them. |
+| Policies | The four policy documents are MCP resources (`policy://shipment-claims`, ...). |
+
+**Try it without an LLM:** `python examples/mcp_client.py` connects over stdio as a customer
+and tries three calls:
+
+```
+get_shipment({"tracking_id": "TRK2001"})
+  -> REFUSED: No shipment TRK2001 found on this customer's account.
+issue_refund({"tracking_id": "TRK1007", "amount": 500, "reason": "late"})
+  -> REFUSED: The eligible refund is the full shipping charge: 180.00 USD.
+issue_refund({"tracking_id": "TRK1007", "amount": 180, "reason": "late"})
+  -> pending_approval
+```
+
+**Claude Desktop** (`claude_desktop_config.json`), after `pip install -e .`:
+
+```json
+{
+  "mcpServers": {
+    "lumen-freight-support": {
+      "command": "support-agent-mcp",
+      "env": { "SUPPORT_CUSTOMER_EMAIL": "sara@example.com" }
+    }
+  }
+}
+```
+
+Or inspect it with `npx @modelcontextprotocol/inspector support-agent-mcp` (set the same env
+variable). The [MCP tests](tests/test_mcp.py) drive the server through a real MCP client,
+in-process and as a stdio subprocess.
 
 ## Layout
 
@@ -161,16 +209,21 @@ src/support_agent/
   store.py       customers, shipments and the records the agent creates
   knowledge.py   policy search
   api.py         FastAPI: sessions, messages, transcripts, approval queue
+  mcp_server.py  the same tools over MCP, with identity from config and an audit log
 data/fixture.json  3 customers, 21 shipments (each built to exercise one rule)
 data/policies/     the policy documents the rules come from
 eval/              24 scenarios and the grader
-tests/             policy, tools, agent loop (scripted LLM), API, and the evaluation itself
+examples/          an MCP client that tries the guardrails, no LLM needed
+tests/             policy, tools, agent loop (scripted LLM), API, MCP server, and the evaluation itself
 ```
 
 ## Limitations
 
 - The store is in memory and resets on restart; in production it would be the company's order
   system behind the same tool functions.
-- The customer's identity comes from the request body to keep the demo simple. In production
-  it must come from the authenticated session, never from anything the model can influence.
+- The customer's identity comes from the request body (API) or an environment variable (MCP)
+  to keep the demo simple. In production it must come from the authenticated session or the
+  MCP client's OAuth token, never from anything the model can influence.
+- The MCP evaluation is the tests above, not a model run: the 24-scenario evaluation measures
+  this project's agent loop, and the MCP server reuses the same guarded tool functions.
 - 24 scenarios is a small test set; each scenario is about 4 points.
